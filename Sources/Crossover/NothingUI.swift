@@ -143,7 +143,7 @@ struct NothingPopover: View {
     @FocusState private var focusedControl: PopoverControl?
 
     private enum PopoverControl: Hashable {
-        case reconnect, settings, autoReconnect, crossingZone, launchAtLogin, loginItems, connectedColor, disconnectedColor, resetColors, quit
+        case reconnect, settings, autoReconnect, inputSourceReconnect, crossingZone, launchAtLogin, loginItems, connectedColor, disconnectedColor, resetColors, quit
     }
 
     private var tokens: PopoverTokens { PopoverTokens(previewScheme ?? scheme) }
@@ -257,6 +257,9 @@ struct NothingPopover: View {
                         PopoverToggle(label: "Reconnect automatically", isOn: $monitor.autoReconnectEnabled,
                                       tokens: tokens, focused: focusedControl == .autoReconnect)
                             .focused($focusedControl, equals: .autoReconnect)
+                        PopoverToggle(label: "Reconnect on input source change", isOn: $monitor.reconnectOnInputSourceChange,
+                                      tokens: tokens, focused: focusedControl == .inputSourceReconnect)
+                            .focused($focusedControl, equals: .inputSourceReconnect)
                         PopoverToggle(label: "Show crossing zone", isOn: $monitor.showCrossingZone,
                                       tokens: tokens, focused: focusedControl == .crossingZone)
                             .focused($focusedControl, equals: .crossingZone)

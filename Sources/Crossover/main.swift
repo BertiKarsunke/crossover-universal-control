@@ -114,7 +114,11 @@ enum DelayedDisconnectNotice: Equatable {
 }
 
 enum ReconnectTrigger: String {
-    case auto, manual
+    case auto, manual, inputSource
+}
+
+func shouldReconnectOnInputSourceChange(enabled: Bool, hasDevice: Bool, pending: Bool, inGrace: Bool, secondsSinceLastReconnect: TimeInterval?) -> Bool {
+    enabled && hasDevice && !pending && !inGrace && (secondsSinceLastReconnect.map { $0 >= 10 } ?? true)
 }
 
 func reconnectSuppressed(asleep: Bool, now: Date, wakeGraceUntil: Date?) -> Bool {
@@ -437,6 +441,9 @@ func parserSelfCheck() {
     check("disconnect during sleep is suppressed", reconnectSuppressed(asleep: true, now: now, wakeGraceUntil: nil))
     check("disconnect during wake grace is suppressed", reconnectSuppressed(asleep: false, now: now.addingTimeInterval(19), wakeGraceUntil: wakeGrace))
     check("reconnect allowed after wake grace", !reconnectSuppressed(asleep: false, now: wakeGrace, wakeGraceUntil: wakeGrace))
+    check("input source reconnect allowed at cooldown boundary", shouldReconnectOnInputSourceChange(enabled: true, hasDevice: true, pending: false, inGrace: false, secondsSinceLastReconnect: 10))
+    check("input source reconnect allowed without previous reconnect", shouldReconnectOnInputSourceChange(enabled: true, hasDevice: true, pending: false, inGrace: false, secondsSinceLastReconnect: nil))
+    check("input source reconnect suppressed by settings or state", !shouldReconnectOnInputSourceChange(enabled: false, hasDevice: true, pending: false, inGrace: false, secondsSinceLastReconnect: nil) && !shouldReconnectOnInputSourceChange(enabled: true, hasDevice: false, pending: false, inGrace: false, secondsSinceLastReconnect: nil) && !shouldReconnectOnInputSourceChange(enabled: true, hasDevice: true, pending: true, inGrace: false, secondsSinceLastReconnect: nil) && !shouldReconnectOnInputSourceChange(enabled: true, hasDevice: true, pending: false, inGrace: true, secondsSinceLastReconnect: nil) && !shouldReconnectOnInputSourceChange(enabled: true, hasDevice: true, pending: false, inGrace: false, secondsSinceLastReconnect: 9.9))
     var parseFailures = 0
     for _ in 0..<5 { parseFailures = nextParseFailureCount(current: parseFailures, recognized: true, parsed: false) }
     check("five recognized parse failures reach threshold", parseFailures == 5 && isLogFormatUnrecognized(failures: parseFailures))
@@ -529,6 +536,9 @@ final class ConnectionMonitor: ObservableObject {
             else { autoReconnectTask?.cancel(); autoReconnectTask = nil }
         }
     }
+    @Published var reconnectOnInputSourceChange: Bool = UserDefaults.standard.object(forKey: "reconnectOnInputSourceChange") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(reconnectOnInputSourceChange, forKey: "reconnectOnInputSourceChange") }
+    }
     private var process: Process?
     private var pendingOutput = ""
     private var replayingHistory = true
@@ -552,6 +562,8 @@ final class ConnectionMonitor: ObservableObject {
     private var wakeGraceUntil: Date?
     private var wakeGraceTask: Task<Void, Never>?
     private var lifecycleObservers: [NSObjectProtocol] = []
+    private var inputSourceObserver: NSObjectProtocol?
+    private var inputSourceTask: Task<Void, Never>?
     private var logRestartTask: Task<Void, Never>?
     private var logStreamHealthTask: Task<Void, Never>?
     private var logStreamFailureCount = 0
@@ -579,9 +591,29 @@ final class ConnectionMonitor: ObservableObject {
             MainActor.assumeIsolated { self?.updateOverlay() }
         }
         observeLifecycle()
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleInputSourceReconnect() }
+        }
         updateOverlay()
         start()
         recoverHistory()
+    }
+
+    deinit {
+        if let inputSourceObserver { DistributedNotificationCenter.default().removeObserver(inputSourceObserver) }
+    }
+
+    private func scheduleInputSourceReconnect() {
+        inputSourceTask?.cancel()
+        inputSourceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            let now = Date()
+            guard shouldReconnectOnInputSourceChange(enabled: reconnectOnInputSourceChange, hasDevice: !configuredDevicesEmpty,
+                pending: reconnectPending, inGrace: reconnectSuppressed(asleep: !inactivitySources.isEmpty, now: now, wakeGraceUntil: wakeGraceUntil),
+                secondsSinceLastReconnect: lastReconnectAt.map { now.timeIntervalSince($0) }) else { return }
+            reconnect(trigger: .inputSource, attempt: 1)
+        }
     }
 
     var canLaunchAtLogin: Bool {
@@ -1022,7 +1054,7 @@ final class ConnectionMonitor: ObservableObject {
     func resetZoneColors() { zoneColors = .defaults }
 
     private func reconnect(trigger: ReconnectTrigger, attempt: Int) {
-        if trigger == .manual && !reconnectPending { gaveUpLoggedForDisconnect = false }
+        if trigger != .auto && !reconnectPending { gaveUpLoggedForDisconnect = false }
         reconnectTrigger = trigger
         reconnectAttempt = attempt
         reconnectPending = true
@@ -1035,7 +1067,7 @@ final class ConnectionMonitor: ObservableObject {
             reconnectPending = false
             reconnectTimeoutTask = nil
             reconnectStatus = "[FAILED]"
-            if trigger == .manual || attempt >= 3 { logGaveUp(trigger: trigger, attempt: attempt) }
+            if trigger != .auto || attempt >= 3 { logGaveUp(trigger: trigger, attempt: attempt) }
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
@@ -1046,7 +1078,7 @@ final class ConnectionMonitor: ObservableObject {
         } catch {
             reconnectPending = false
             reconnectStatus = "[FAILED]"
-            if trigger == .manual || attempt >= 3 { logGaveUp(trigger: trigger, attempt: attempt) }
+            if trigger != .auto || attempt >= 3 { logGaveUp(trigger: trigger, attempt: attempt) }
         }
     }
 
