@@ -48,6 +48,9 @@ Crossover는 macOS 통합 로그에서 `com.apple.universalcontrol` 하위 시�
 
 최신 DMG 또는 PKG는 [GitHub Releases](https://github.com/BertiKarsunke/crossover-universal-control/releases)에서 받을 수 있습니다. 직접 빌드하려면 macOS와 Xcode Command Line Tools가 필요합니다.
 
+`./install.sh`로 빌드하고 `/Applications`에 설치한 뒤 실행할 수 있습니다.
+`INSTALL_DIR`로 설치 디렉터리를 바꾸고, `NO_LAUNCH=1`로 설치 후 실행을 생략할 수 있습니다.
+
 ```sh
 ./build-app.sh
 ./package.sh
